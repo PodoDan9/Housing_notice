@@ -6,9 +6,8 @@ from urllib.parse import unquote
 from datetime import datetime, timedelta
 from common import NOTICE_TEMPLATE
 
-# Secrets 값에 공백이 있거나, 실수로 Encoding 키(% 포함)를 넣은 경우를 대비해 보정
 _raw_key = os.environ.get("LH_API_KEY", "").strip()
-SERVICE_KEY = unquote(_raw_key)  # %2B 등을 +로 되돌림 (Decoding 키면 그대로 유지)
+SERVICE_KEY = unquote(_raw_key)
 
 BASE_URL = "https://apis.data.go.kr/B552555/lhNoticeInfo1/getNoticeInfo1"
 
@@ -27,16 +26,31 @@ def _create_session_with_retry():
     return session
 
 def _extract_items(data):
-    if isinstance(data, dict) and isinstance(data.get("dsList"), list):
-        return data["dsList"]
+    """LH API 응답(최상위 list 또는 dict)에서 공고 목록을 꺼냄"""
+    # 1) 최상위가 리스트인 경우 (LH 실제 응답 형식)
+    if isinstance(data, list):
+        for part in data:
+            if isinstance(part, dict):
+                if isinstance(part.get("dsList"), list):
+                    return part["dsList"]
+                if "response" in part:
+                    return _extract_items(part)
+        return []
 
-    body = data.get("response", {}).get("body", {})
-    items = body.get("items", {})
-    if isinstance(items, dict):
-        item = items.get("item", [])
-        return item if isinstance(item, list) else ([item] if item else [])
-    if isinstance(items, list):
-        return items
+    # 2) 최상위가 딕셔너리인 경우
+    if isinstance(data, dict):
+        if isinstance(data.get("dsList"), list):
+            return data["dsList"]
+        if "dsSch" in data or "resHeader" in data:
+            return []
+        body = data.get("response", {}).get("body", {})
+        items = body.get("items", {})
+        if isinstance(items, dict):
+            item = items.get("item", [])
+            return item if isinstance(item, list) else ([item] if item else [])
+        if isinstance(items, list):
+            return items
+
     return []
 
 def collect_lh_notices():
@@ -46,19 +60,19 @@ def collect_lh_notices():
     params = {
         "ServiceKey": SERVICE_KEY,
         "PG_SZ": 100,
-        "SCH_ST_DT": start.strftime("%Y-%m-%d"),
-        "SCH_ED_DT": today.strftime("%Y-%m-%d"),
+        "PG": 1,
+        "SCH_ST_DT": start.strftime("%Y.%m.%d"),
+        "SCH_ED_DT": today.strftime("%Y.%m.%d"),
         "_type": "json",
     }
 
     session = _create_session_with_retry()
     res = session.get(BASE_URL, params=params, timeout=(10, 30))
 
-    # ▼ 403 원인 확인용 진단 출력 (원인 파악 후에는 지워도 됨)
     print("=== LH API 진단 ===")
     print("상태코드:", res.status_code)
     print("Content-Type:", res.headers.get("Content-Type"))
-    print("Server:", res.headers.get("Server"))
+    print("요청 날짜:", params["SCH_ST_DT"], "~", params["SCH_ED_DT"])
     print("응답 본문 앞부분:", res.text[:2000])
     print("===================")
 
@@ -72,7 +86,8 @@ def collect_lh_notices():
 
     item_list = _extract_items(data)
     if not item_list:
-        print("수집된 원본 항목이 없습니다. 응답 구조를 확인하세요:", str(data)[:500])
+        print("dsList가 비어 있습니다. 날짜 형식 또는 게시판 코드(SL_BBS_KD_CD) 확인 필요")
+        return []
 
     notices = []
     for item in item_list:
