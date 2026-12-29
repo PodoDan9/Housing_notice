@@ -1,7 +1,17 @@
+import os
 from collectors.lh import collect_lh_notices
-from notion_client import get_existing_keys, save_to_notion
+from notion_client import resolve_database_id, get_existing_keys, save_to_notion
+
 
 def main():
+    print("=== 환경변수 확인 ===")
+    for key in ["LH_API_KEY", "NOTION_TOKEN", "NOTION_DATABASE_ID"]:
+        val = os.environ.get(key, "")
+        print(f"{key}: 길이={len(val)}")
+    print("====================")
+
+    resolve_database_id()  # 데이터베이스 ID 자동 해석 진단
+
     notices = collect_lh_notices()
     print(f"수집된 후보 공고: {len(notices)}건")
 
@@ -17,7 +27,7 @@ def main():
         if result == "saved":
             saved += 1
             existing.add(notice["title"])
-            if notice["url"]:
+            if notice.get("url"):
                 existing.add(notice["url"])
             print(f"[저장] {notice['title']}")
         elif result == "skip":
@@ -27,6 +37,7 @@ def main():
             failed += 1
 
     print(f"완료 — 저장 {saved}건 / 중복 {skipped}건 / 실패 {failed}건")
+
 
 if __name__ == "__main__":
     main()
