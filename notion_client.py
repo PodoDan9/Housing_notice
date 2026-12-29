@@ -14,7 +14,7 @@ HEADERS = {
     "Notion-Version": NOTION_VERSION,
 }
 
-DATABASE_ID = None  # 실제 데이터베이스 ID (자동 해석)
+DATABASE_ID = None
 
 
 def _get_children(block_id):
@@ -27,7 +27,6 @@ def _get_children(block_id):
 
 
 def _find_child_database(block_id, depth=0):
-    """페이지 안에 있는 인라인 데이터베이스(child_database) 블록 ID를 찾음"""
     if depth > 3:
         return None
     for block in _get_children(block_id):
@@ -42,19 +41,16 @@ def _find_child_database(block_id, depth=0):
 
 
 def resolve_database_id():
-    """입력된 ID가 페이지 ID면, 안쪽의 데이터베이스 ID를 자동으로 찾아 반환"""
     global DATABASE_ID
     if DATABASE_ID:
         return DATABASE_ID
 
-    # 1) 입력 ID를 바로 데이터베이스로 조회 시도
     res = requests.get(f"https://api.notion.com/v1/databases/{INPUT_ID}", headers=HEADERS, timeout=30)
     if res.status_code == 200:
         DATABASE_ID = INPUT_ID
         print("데이터베이스 ID 확인:", DATABASE_ID)
         return DATABASE_ID
 
-    # 2) 데이터베이스가 아니면 페이지로 보고 자식 블록에서 child_database 찾기
     print(f"입력 ID 직접 조회 실패 ({res.status_code}) → 페이지 내부 데이터베이스 탐색 시도")
     found = _find_child_database(INPUT_ID)
     if found:
@@ -107,15 +103,31 @@ def save_to_notion(notice, existing_keys):
     if notice.get("title") and notice["title"] in existing_keys:
         return "skip"
 
-    # 상태(Status 속성): 기본 옵션명에 맞춤 (진행 중 / 완료)
-    status_name = "진행 중"
-    if notice.get("deadline"):
+    today = datetime.now().date()
+    start_date = None
+    end_date = None
+    if notice.get("posted_at"):
         try:
-            deadline_date = datetime.strptime(notice["deadline"], "%Y-%m-%d").date()
-            if deadline_date < datetime.now().date():
-                status_name = "완료"
+            start_date = datetime.strptime(notice["posted_at"], "%Y-%m-%d").date()
         except ValueError:
             pass
+    if notice.get("deadline"):
+        try:
+            end_date = datetime.strptime(notice["deadline"], "%Y-%m-%d").date()
+        except ValueError:
+            pass
+
+    status_name = "진행 중"
+    if start_date and today < start_date:
+        status_name = "시작 전"
+    elif end_date and today > end_date:
+        status_name = "완료"
+    elif start_date and end_date and start_date <= today <= end_date:
+        status_name = "진행 중"
+    elif start_date and not end_date and today >= start_date:
+        status_name = "진행 중"
+    elif end_date and not start_date and today <= end_date:
+        status_name = "진행 중"
 
     properties = {
         "공고명": {"title": [{"text": {"content": notice["title"]}}]},
