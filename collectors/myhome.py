@@ -4,7 +4,6 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from urllib.parse import unquote
-from datetime import datetime
 from common import NOTICE_TEMPLATE
 
 _raw_key = os.environ.get("LH_API_KEY", "").strip()
@@ -12,6 +11,11 @@ SERVICE_KEY = unquote(_raw_key)
 
 BASE_URL = "https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList"
 BRTC_CODE_GYEONGGI = "41"
+
+# 성남 + 가까운 경기도 지역 (성남만 원하면 ["성남"]으로 변경)
+TARGET_REGION_KEYWORDS = ["성남", "용인", "광주", "하남", "과천", "의왕"]
+
+# 수집할 공급유형
 TARGET_SUPPLY_TYPES = ["국민임대", "행복주택"]
 
 
@@ -65,86 +69,75 @@ def _extract_items(data):
     return []
 
 
-def _get_recent_months(count=6):
-    today = datetime.now()
-    y, m = today.year, today.month
-    res = []
-    for _ in range(count):
-        res.append(f"{y:04d}{m:02d}")
-        m -= 1
-        if m == 0:
-            m = 12
-            y -= 1
-    return res
-
-
 def collect_myhome_notices():
     session = _create_session_with_retry()
-    months = _get_recent_months(6)
-    seen = set()
     all_items = []
+    seen = set()
+    page_no = 1
 
-    for month in months:
-        page_no = 1
-        while True:
-            params = {
-                "ServiceKey": SERVICE_KEY,
-                "pageNo": page_no,
-                "numOfRows": 100,
-                "brtcCode": BRTC_CODE_GYEONGGI,
-                "rcritPblancMonth": month,
-                "_type": "json",
-            }
-            try:
-                res = session.get(BASE_URL, params=params, timeout=(10, 30))
-                res.raise_for_status()
-                data = res.json()
-            except Exception as e:
-                print(f"[{month}] API 호출 실패 (페이지 {page_no}): {e}")
-                break
+    while True:
+        params = {
+            "ServiceKey": SERVICE_KEY,
+            "pageNo": page_no,
+            "numOfRows": 100,
+            "brtcCode": BRTC_CODE_GYEONGGI,
+            "_type": "json",
+        }
+        try:
+            res = session.get(BASE_URL, params=params, timeout=(10, 30))
+            res.raise_for_status()
+            data = res.json()
+        except Exception as e:
+            print(f"API 호출 실패 (페이지 {page_no}): {e}")
+            break
 
-            header = data.get("response", {}).get("header", {})
-            code = header.get("resultCode")
-            if code == "03":
-                break
-            if code != "00":
-                print(f"[{month}] API 오류: {header}")
-                break
+        header = data.get("response", {}).get("header", {})
+        code = header.get("resultCode")
+        if code == "03":
+            print(f"페이지 {page_no}: NODATA_ERROR (조회 결과 없음)")
+            break
+        if code != "00":
+            print(f"API 오류: {header}")
+            break
 
-            items = _extract_items(data)
-            if not items:
-                break
+        items = _extract_items(data)
+        if not items:
+            break
 
-            for it in items:
-                if not isinstance(it, dict):
-                    continue
-                key = (it.get("pblancId"), it.get("houseSn"))
-                if key not in seen:
-                    seen.add(key)
-                    all_items.append(it)
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            key = (it.get("pblancId"), it.get("houseSn"))
+            if key not in seen:
+                seen.add(key)
+                all_items.append(it)
 
-            body = data.get("response", {}).get("body", {})
-            total = int(body.get("totalCount", 0) or 0)
-            if page_no * 100 >= total:
-                break
-            page_no += 1
-            time.sleep(0.3)
+        body = data.get("response", {}).get("body", {})
+        total = int(body.get("totalCount", 0) or 0)
+        print(f"페이지 {page_no}: {len(items)}건 (totalCount={total})")
 
-    print(f"최근 {len(months)}개월 경기도 전체 고유 공고 수: {len(all_items)}")
+        if page_no * 100 >= total:
+            break
+        page_no += 1
+        time.sleep(0.3)
 
-    seongnam_items = []
-    for item in all_items:
-        signgu_nm = (item.get("signguNm") or "").strip()
-        if "성남" in signgu_nm:
-            seongnam_items.append(item)
+    print(f"경기도 현재/예정 공고 총 {len(all_items)}건")
 
-    print(f"성남시 공고 수 (공급유형 필터 전): {len(seongnam_items)}")
-    if seongnam_items:
-        types = set((it.get("suplyTyNm") or "").strip() for it in seongnam_items)
-        print("성남시 공급유형 목록:", sorted(types))
+    # 전체 목록 요약 출력 (어떤 지역/유형이 있는지 확인용)
+    print("=== 수집된 경기도 공고 목록 요약 ===")
+    for it in all_items:
+        print(
+            f"- [{it.get('signguNm')}] {it.get('suplyInsttNm')} | {it.get('suplyTyNm')} | "
+            f"{it.get('pblancNm')} ({_format_date(it.get('beginDe'))} ~ {_format_date(it.get('endDe'))})"
+        )
+    print("=====================================")
 
     notices = []
-    for item in seongnam_items:
+    for item in all_items:
+        signgu_nm = (item.get("signguNm") or "").strip()
+        if not any(k in signgu_nm for k in TARGET_REGION_KEYWORDS):
+            continue
+
         title = (item.get("pblancNm") or "").strip()
         if not title:
             continue
@@ -160,9 +153,7 @@ def collect_myhome_notices():
         else:
             notice_type = "기타"
 
-        signgu_nm = (item.get("signguNm") or "").strip()
-        region = signgu_nm.replace("성남시 ", "").strip() or "성남"
-
+        region = signgu_nm.replace("성남시 ", "").strip() or signgu_nm or "성남"
         rcrit_pblanc = _format_date(item.get("rcritPblancDe"))
         begin_de = _format_date(item.get("beginDe"))
         end_de = _format_date(item.get("endDe"))
@@ -180,5 +171,8 @@ def collect_myhome_notices():
         })
         notices.append(notice)
 
-    print(f"성남시 + 공급유형 필터 후 공고 수: {len(notices)}")
+    print(f"대상 지역 + 유형 필터 후: {len(notices)}건")
+    if not notices:
+        print("현재 조건에 맞는 공고가 없습니다. (연말/연초라 성남 공고가 없을 수 있음)")
+        print("노션 저장을 테스트하려면 TARGET_REGION_KEYWORDS에 '파주'를 잠시 추가해 실행해보세요.")
     return notices
