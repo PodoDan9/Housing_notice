@@ -1,5 +1,5 @@
 import os
-from collectors.lh import collect_lh_notices
+from collectors.myhome import collect_myhome_notices
 from notion_client import resolve_database_id, get_existing_keys, save_to_notion
 
 
@@ -10,9 +10,9 @@ def main():
         print(f"{key}: 길이={len(val)}")
     print("====================")
 
-    resolve_database_id()  # 데이터베이스 ID 자동 해석 진단
+    resolve_database_id()  # 데이터베이스 ID 자동 해석
 
-    notices = collect_lh_notices()
+    notices = collect_myhome_notices()
     print(f"수집된 후보 공고: {len(notices)}건")
 
     existing = get_existing_keys()
